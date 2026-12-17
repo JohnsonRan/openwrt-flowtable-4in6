@@ -87,6 +87,10 @@ and then also on the tunnel device as fw4 sets it up:
 - TCP and UDP both ways are offloaded and bypass the tunnel device, the
   source port stays in the SNAT range, fast path frames carry the uplink MAC
   as source, and nothing is dropped on the LAN side;
+- a 70 s UDP stream is added to the flowtable once (a kprobe on
+  `flow_offload_add()` counts it), so no flowtable GC check tears a healthy
+  tunnel flow down. The stream alone would not show that: the next packet
+  offloads the flow again;
 - a download with fraglist GRO on the uplink (`rx-gro-list`, as OpenWrt
   enables by default) completes with nothing dropped on the LAN side. A
   kprobe on `skb_gro_receive_list()` makes sure GRO really built fraglist
@@ -96,6 +100,9 @@ and then also on the tunnel device as fw4 sets it up:
   again and the stream recovers (710-11);
 - a datagram over the tunnel MTU still arrives, and dmesg stays clean (the
   kernel has lockdep and RCU checking on).
+
+From the 70 s stream on, a failing case does not stop the run; the run
+reports every failed case at the end.
 
 The uplink is a pair of virtio NICs wired to each other
 (`vng --network loop`), not a veth pair. veth hands the sender's skb to the
