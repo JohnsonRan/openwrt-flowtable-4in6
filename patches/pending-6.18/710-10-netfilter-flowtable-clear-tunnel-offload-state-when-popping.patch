@@ -7,12 +7,13 @@ Subject: [PATCH] netfilter: flowtable: clear tunnel offload state when popping
 GRO aggregates IPIP and IP6IP6 packets with a tunnel GSO type
 (SKB_GSO_IPXIP4 or SKB_GSO_IPXIP6) and marks the skb as encapsulated.
 nf_flow_ip_tunnel_pop() pulls the outer header but keeps that state, so
-the forwarded skb still claims a tunnel header it no longer has. With
-fraglist GRO on the receiving device the inner transport header is not
-set either, and when the output device has to segment the packet in
-software, __dev_queue_xmit() drops it with SKB_DROP_REASON_SKB_BAD_GSO.
-On an MT7981 router with rx-gro-list enabled on the MAP-E uplink, bulk
-IPv4 downloads over the tunnel to a Wi-Fi client stalled.
+the forwarded skb still claims a tunnel header it no longer has. Fraglist
+GRO (rx-gro-list, off by default in mainline, on by default in OpenWrt)
+does not set the inner transport header either, so qdisc_pkt_len_init()
+gets a negative offset from skb_inner_transport_offset() and
+__dev_queue_xmit() drops the packet with SKB_DROP_REASON_SKB_BAD_GSO,
+whatever the output device. On an MT7981 router running OpenWrt, bulk
+IPv4 downloads over a MAP-E tunnel stalled.
 
 Call iptunnel_pull_offloads() before pulling the header, as
 ipxip6_rcv() does through iptunnel_pull_header(), and drop the packet

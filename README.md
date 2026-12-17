@@ -27,9 +27,10 @@ before `710-bridge-add-knob-for-filtering-rx-tx-BPDU-pack.patch`.
 
 710-09: with hardware offload enabled in fw4, tunnel flows were switched to
 direct xmit with an all-zero destination MAC, and TCP over MAP-E stalled after
-the handshake. 710-10: with `rx-gro-list` on the uplink, GRO aggregates kept
-the tunnel GSO type after the outer header was removed, and were dropped as
-`SKB_BAD_GSO` on the way to a Wi-Fi client.
+the handshake. 710-10: with fraglist GRO (`rx-gro-list`, on by default in
+OpenWrt) on the uplink, GRO aggregates kept the tunnel GSO state after the
+outer header was removed, and `__dev_queue_xmit()` dropped them as
+`SKB_BAD_GSO`.
 
 The base is Linux 6.18.67 with OpenWrt `main` at b46cd5b9d. 710-01 is a squash:
 when OpenWrt moves to a later 6.18.y or changes the 70x flowtable patches,
