@@ -24,13 +24,18 @@ before `710-bridge-add-knob-for-filtering-rx-tx-BPDU-pack.patch`.
 | 710-08 do not offload MAP-E tunnels with FMRs | local; FMRs only exist with OpenWrt patch 666 | OpenWrt-only |
 | 710-09 keep tunnel flows on neighbour xmit | local fix | net-next has the same bug; not reported. Pablo's nf-next series "cache destination hw address for XMIT_NEIGH type" (v15, patchwork series 540868) resolves the outer next hop MAC for tunnels, which would remove the symptom |
 | 710-10 clear tunnel offload state when popping the header | local fix | net-next has the same code; the drop needs fraglist GRO, off by default in mainline; not reported |
+| 710-11 do not transmit to an unresolved neighbour | Miguel Angel Nubla, [nf patch](https://patch.msgid.link/20261211-flowtable-neigh-zero-mac-v1-1-46bf5738021e@gmail.com), context adapted to 710-03 … 710-07 | posted, no review yet when this was taken |
 
 710-09: with hardware offload enabled in fw4, tunnel flows were switched to
 direct xmit with an all-zero destination MAC, and TCP over MAP-E stalled after
 the handshake. 710-10: with fraglist GRO (`rx-gro-list`, on by default in
 OpenWrt) on the uplink, GRO aggregates kept the tunnel GSO state after the
 outer header was removed, and `__dev_queue_xmit()` dropped them as
-`SKB_BAD_GSO`.
+`SKB_BAD_GSO`. 710-11: tunnel flows use neighbour xmit, which takes the
+destination MAC from the next hop's neighbour entry without checking it. Once
+that entry is gone (neighbour GC, or `ip neigh del`), the lookup creates an
+empty one, and the flow is sent to 00:00:00:00:00:00 until traffic on the
+normal path resolves the address again or the flow ends.
 
 The patches were made against Linux 6.18.67 with OpenWrt `main` at b46cd5b9d,
 and apply without offset or fuzz on 6.18.68 at 3bff3809f. 710-01 is a squash:

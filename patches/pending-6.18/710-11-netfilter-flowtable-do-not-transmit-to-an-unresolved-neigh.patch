@@ -1,0 +1,93 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Miguel Angel Nubla <miguelangel.nubla@gmail.com>
+Date: Fri, 11 Dec 2026 14:11:53 +0100
+Subject: [PATCH] netfilter: flowtable: do not transmit to an unresolved
+ neighbour
+
+Since commit b5964aac51e0 ("netfilter: flowtable: consolidate xmit
+path"), FLOW_OFFLOAD_XMIT_NEIGH no longer goes through neigh_xmit().
+nf_flow_queue_xmit4() and nf_flow_queue_xmit6() look the next hop up
+with ip_neigh_gw4() / ip_neigh_gw6(), which create a new entry when
+there is none, and build the link-layer header from neigh->ha without
+looking at the state of the entry. This has two effects:
+
+ - If the next hop's entry is gone (removed by the periodic GC, or by
+   "ip neigh del" or "ip neigh flush"), the lookup creates a NUD_NONE
+   entry whose address is all zeroes. Every packet of the flow is then
+   sent to 00:00:00:00:00:00. Nothing starts resolution, so this lasts
+   until traffic on the classic path resolves the address, or until the
+   flow ends.
+
+ - The fast path never calls neigh_event_send(). neigh->used is not
+   updated and STALE entries are never probed again, so an entry used
+   only by offloaded flows looks idle to the periodic GC. Once the table
+   holds gc_thresh1 entries (128 by default), the GC removes it, and the
+   first effect follows while the flow is busy.
+
+Seen on a router with a software flowtable on 7.3.7. Its LAN hosts
+reach it through a VRRP macvlan, so their ARP requests refresh the
+entries on the macvlan, while the route back to them uses the entries of
+the lower device. Once the ARP table went over 128 entries, the GC
+removed 35 of the ~40 entries on the lower device in one pass, and the
+router then sent 282 frames to the all-zeroes address, for ~40 hosts,
+within 35 seconds. A WireGuard peer behind it lost every handshake
+response for minutes at a time, as its own sniffer showed them arrive
+for the all-zeroes address.
+
+Call neigh_event_send() before using the address, as
+neigh_resolve_output() does on the classic path. It marks the entry
+used, starts resolution or probing, and returns non-zero while the
+address is not valid, in which case the packet is dropped.
+
+Reproducer (veth namespaces cl - rt - sv, a UDP flow in both directions
+at 10 packets/s offloaded to a software flowtable on rt, then
+"ip -n rt neigh del" of cl's address, cl's veth captured for 5 s):
+
+  7.3.7:              48 frames to 00:00:00:00:00:00, entry never resolved
+  7.3.7 + this patch: 47 frames to cl's address, entry REACHABLE again
+  7.3.7, no flowtable: 57 frames to cl's address
+
+The bug was found, and this patch and its changelog were written, with
+the help of an AI coding assistant (Claude, Anthropic), working from
+packet captures and neighbour-table logs taken on the router, and from
+the kernel sources. The fix was tested as described above, in an
+emulated arm64 VM, with nf_flow_table rebuilt out of tree for 7.3.7.
+
+Fixes: b5964aac51e0 ("netfilter: flowtable: consolidate xmit path")
+Signed-off-by: Miguel Angel Nubla <miguelangel.nubla@gmail.com>
+Link: https://patch.msgid.link/20261211-flowtable-neigh-zero-mac-v1-1-46bf5738021e@gmail.com
+[ Context adapted: with 710-03 to 710-07 the neighbour comes from the inner
+  or the outer route and the skb gets that route's dst. The change is the
+  same as posted. ]
+---
+ net/netfilter/nf_flow_table_ip.c | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/net/netfilter/nf_flow_table_ip.c b/net/netfilter/nf_flow_table_ip.c
+index 299bd8362..12ddef82d 100644
+--- a/net/netfilter/nf_flow_table_ip.c
++++ b/net/netfilter/nf_flow_table_ip.c
+@@ -943,6 +943,11 @@ static int nf_flow_queue_xmit4(struct nf_flowtable_ctx *ctx,
+ 			flow_offload_teardown(flow);
+ 			return NF_DROP;
+ 		}
++		/* Refresh the entry and resolve it, as neigh_resolve_output()
++		 * does: an entry the lookup has just created has no address.
++		 */
++		if (unlikely(neigh_event_send(neigh, NULL)))
++			return NF_DROP;
+ 		xmit.dest = neigh->ha;
+ 		skb_dst_drop(skb);
+ 		skb_dst_set_noref(skb, dst);
+@@ -1303,6 +1308,11 @@ static int nf_flow_queue_xmit6(struct nf_flowtable_ctx *ctx,
+ 			flow_offload_teardown(flow);
+ 			return NF_DROP;
+ 		}
++		/* Refresh the entry and resolve it, as neigh_resolve_output()
++		 * does: an entry the lookup has just created has no address.
++		 */
++		if (unlikely(neigh_event_send(neigh, NULL)))
++			return NF_DROP;
+ 		xmit.dest = neigh->ha;
+ 		skb_dst_drop(skb);
+ 		skb_dst_set_noref(skb, dst);
