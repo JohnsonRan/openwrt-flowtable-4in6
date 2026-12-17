@@ -32,7 +32,8 @@ OpenWrt) on the uplink, GRO aggregates kept the tunnel GSO state after the
 outer header was removed, and `__dev_queue_xmit()` dropped them as
 `SKB_BAD_GSO`.
 
-The base is Linux 6.18.67 with OpenWrt `main` at b46cd5b9d. 710-01 is a squash:
+The patches were made against Linux 6.18.67 with OpenWrt `main` at b46cd5b9d,
+and apply without offset or fuzz on 6.18.68 at 3bff3809f. 710-01 is a squash:
 when OpenWrt moves to a later 6.18.y or changes the 70x flowtable patches,
 check that it still applies without fuzz.
 
