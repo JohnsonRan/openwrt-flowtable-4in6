@@ -1,0 +1,104 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: JohnsonRan <Johnson_Ran@hotmail.com>
+Date: Thu, 17 Dec 2026 13:44:15 +0900
+Subject: [PATCH] netfilter: flowtable: clear tunnel offload state when popping
+ the header
+
+GRO aggregates IPIP and IP6IP6 packets with a tunnel GSO type
+(SKB_GSO_IPXIP4 or SKB_GSO_IPXIP6) and marks the skb as encapsulated.
+nf_flow_ip_tunnel_pop() pulls the outer header but keeps that state, so
+the forwarded skb still claims a tunnel header it no longer has. With
+fraglist GRO on the receiving device the inner transport header is not
+set either, and when the output device has to segment the packet in
+software, __dev_queue_xmit() drops it with SKB_DROP_REASON_SKB_BAD_GSO.
+On an MT7981 router with rx-gro-list enabled on the MAP-E uplink, bulk
+IPv4 downloads over the tunnel to a Wi-Fi client stalled.
+
+Call iptunnel_pull_offloads() before pulling the header, as
+ipxip6_rcv() does through iptunnel_pull_header(), and drop the packet
+if it fails.
+---
+ net/netfilter/nf_flow_table_ip.c | 32 +++++++++++++++++++++++---------
+ 1 file changed, 23 insertions(+), 9 deletions(-)
+
+diff --git a/net/netfilter/nf_flow_table_ip.c b/net/netfilter/nf_flow_table_ip.c
+index 6434b246d..299bd8362 100644
+--- a/net/netfilter/nf_flow_table_ip.c
++++ b/net/netfilter/nf_flow_table_ip.c
+@@ -365,12 +365,20 @@ static bool nf_flow_ip6_tunnel_proto(struct nf_flowtable_ctx *ctx,
+ #endif /* IS_ENABLED(CONFIG_IPV6) */
+ }
+ 
+-static void nf_flow_ip_tunnel_pop(struct nf_flowtable_ctx *ctx,
+-				  struct sk_buff *skb)
++static int nf_flow_ip_tunnel_pop(struct nf_flowtable_ctx *ctx,
++				 struct sk_buff *skb)
+ {
+ 	if (ctx->tun.inner_proto != IPPROTO_IPIP &&
+ 	    ctx->tun.inner_proto != IPPROTO_IPV6)
+-		return;
++		return 0;
++
++	/* GRO marks a tunnel aggregate as encapsulated (SKB_GSO_IPXIP6),
++	 * and fraglist GRO leaves its inner transport header unset. Drop
++	 * the tunnel offload state as the ip6_tunnel receive path does,
++	 * or the forwarded GSO packet is dropped as SKB_BAD_GSO.
++	 */
++	if (iptunnel_pull_offloads(skb))
++		return -1;
+ 
+ 	skb_pull_rcsum(skb, ctx->tun.hdr_size);
+ 	skb_reset_network_header(skb);
+@@ -379,6 +387,8 @@ static void nf_flow_ip_tunnel_pop(struct nf_flowtable_ctx *ctx,
+ 		skb->protocol = htons(ETH_P_IP);
+ 	else
+ 		skb->protocol = htons(ETH_P_IPV6);
++
++	return 0;
+ }
+ 
+ static bool nf_flow_skb_encap_protocol(struct nf_flowtable_ctx *ctx,
+@@ -428,9 +438,9 @@ static bool nf_flow_skb_encap_protocol(struct nf_flowtable_ctx *ctx,
+ 	return ret;
+ }
+ 
+-static void nf_flow_encap_pop(struct nf_flowtable_ctx *ctx,
+-			      struct sk_buff *skb,
+-			      struct flow_offload_tuple_rhash *tuplehash)
++static int nf_flow_encap_pop(struct nf_flowtable_ctx *ctx,
++			     struct sk_buff *skb,
++			     struct flow_offload_tuple_rhash *tuplehash)
+ {
+ 	struct vlan_hdr *vlan_hdr;
+ 	int i;
+@@ -457,7 +467,9 @@ static void nf_flow_encap_pop(struct nf_flowtable_ctx *ctx,
+ 
+ 	if (skb->protocol == htons(ETH_P_IP) ||
+ 	    skb->protocol == htons(ETH_P_IPV6))
+-		nf_flow_ip_tunnel_pop(ctx, skb);
++		return nf_flow_ip_tunnel_pop(ctx, skb);
++
++	return 0;
+ }
+ 
+ static struct flow_offload_tuple_rhash *
+@@ -528,7 +540,8 @@ static int nf_flow_offload_forward(struct nf_flowtable_ctx *ctx,
+ 
+ 	flow_offload_refresh(flow_table, flow, false);
+ 
+-	nf_flow_encap_pop(ctx, skb, tuplehash);
++	if (nf_flow_encap_pop(ctx, skb, tuplehash) < 0)
++		return -1;
+ 	thoff -= ctx->offset;
+ 	skb_set_transport_header(skb, thoff);
+ 
+@@ -1186,7 +1199,8 @@ static int nf_flow_offload_ipv6_forward(struct nf_flowtable_ctx *ctx,
+ 
+ 	flow_offload_refresh(flow_table, flow, false);
+ 
+-	nf_flow_encap_pop(ctx, skb, tuplehash);
++	if (nf_flow_encap_pop(ctx, skb, tuplehash) < 0)
++		return -1;
+ 	skb_set_transport_header(skb, sizeof(*ip6h));
+ 
+ 	ip6h = ipv6_hdr(skb);

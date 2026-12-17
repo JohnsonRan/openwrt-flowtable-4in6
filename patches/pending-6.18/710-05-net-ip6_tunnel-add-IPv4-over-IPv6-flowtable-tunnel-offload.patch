@@ -1,0 +1,68 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lorenzo Bianconi <lorenzo.bianconi@oss.qualcomm.com>
+Date: Mon, 7 Dec 2026 10:08:12 +0100
+Subject: [PATCH] net: ip6_tunnel: add IPv4 over IPv6 flowtable tunnel offload
+
+Allow ip6_tnl_fill_forward_path() to set the inner protocol for IPv4
+packets (IPPROTO_IPIP) in addition to IPv6 (IPPROTO_IPV6), so that the
+flowtable can offload IPv4-in-IPv6 tunnels.
+
+Return -EOPNOTSUPP for any other ethertype, and when the tunnel is
+configured for a specific inner protocol (t->parms.proto) that does not
+match the inner packet protocol, so the fast path does not bypass the
+check enforced by ipxip6_tnl_xmit() and ipxip6_rcv().
+
+Signed-off-by: Lorenzo Bianconi <lorenzo.bianconi@oss.qualcomm.com>
+Link: https://patch.msgid.link/20261207-flowtable-sw-accel-ip6ip-sit-v4-3-7c5cfc0eb94d@oss.qualcomm.com
+---
+ net/ipv6/ip6_tunnel.c | 19 +++++++++++++++----
+ 1 file changed, 15 insertions(+), 4 deletions(-)
+
+diff --git a/net/ipv6/ip6_tunnel.c b/net/ipv6/ip6_tunnel.c
+index 12fb1d0b4..004fe5b4e 100644
+--- a/net/ipv6/ip6_tunnel.c
++++ b/net/ipv6/ip6_tunnel.c
+@@ -2006,13 +2006,11 @@ static int ip6_tnl_fill_forward_path(struct net_device_path_ctx *ctx,
+ 				     struct net_device_path *path)
+ {
+ 	struct ip6_tnl *t = netdev_priv(ctx->dev);
++	u8 tproto = READ_ONCE(t->parms.proto);
+ 	struct dst_entry *dst;
+ 	struct flowi6 fl6;
+ 	int err;
+ 
+-	if (ctx->ether_type != cpu_to_be16(ETH_P_IPV6))
+-		return -EOPNOTSUPP;
+-
+ 	if (t->parms.flags & (IP6_TNL_F_USE_ORIG_TCLASS |
+ 			      IP6_TNL_F_USE_ORIG_FLOWLABEL |
+ 			      IP6_TNL_F_USE_ORIG_FWMARK))
+@@ -2024,6 +2022,20 @@ static int ip6_tnl_fill_forward_path(struct net_device_path_ctx *ctx,
+ 	if (!(t->parms.flags & IP6_TNL_F_IGN_ENCAP_LIMIT))
+ 		return -EOPNOTSUPP;
+ 
++	switch (ctx->ether_type) {
++	case cpu_to_be16(ETH_P_IP):
++		path->tun.inner_proto = IPPROTO_IPIP;
++		break;
++	case cpu_to_be16(ETH_P_IPV6):
++		path->tun.inner_proto = IPPROTO_IPV6;
++		break;
++	default:
++		return -EOPNOTSUPP;
++	}
++
++	if (tproto && tproto != path->tun.inner_proto)
++		return -EOPNOTSUPP;
++
+ 	memcpy(&fl6, &t->fl.u.ip6, sizeof(fl6));
+ 	fl6.flowi6_mark = t->parms.fwmark;
+ 	fl6.flowi6_proto = 0;
+@@ -2033,7 +2045,6 @@ static int ip6_tnl_fill_forward_path(struct net_device_path_ctx *ctx,
+ 		path->type = DEV_PATH_TUN;
+ 		path->tun.src_v6 = fl6.saddr;
+ 		path->tun.dst_v6 = fl6.daddr;
+-		path->tun.inner_proto = IPPROTO_IPV6;
+ 		path->tun.encap_proto = AF_INET6;
+ 		path->tun.dst = dst;
+ 		path->dev = ctx->dev;

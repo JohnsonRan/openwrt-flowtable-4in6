@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Pablo Neira Ayuso <pablo@netfilter.org>
+Date: Wed, 21 Oct 2026 00:29:09 +0200
+Subject: [PATCH] netfilter: flowtable: use skb_pull_rcsum() to pull IPIP
+ tunnel header
+
+Use skb_pull_rcsum() to pop the IPIP and IP6IP6 tunnel header so this
+works with CHECKSUM_COMPLETE.
+
+Fixes: ab427db17885 ("netfilter: flowtable: Add IPIP rx sw acceleration")
+Signed-off-by: Pablo Neira Ayuso <pablo@netfilter.org>
+Acked-by: Lorenzo Bianconi <lorenzo@kernel.org>
+Link: https://patch.msgid.link/20261020222909.1937894-1-pablo@netfilter.org
+---
+ net/netfilter/nf_flow_table_ip.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/net/netfilter/nf_flow_table_ip.c b/net/netfilter/nf_flow_table_ip.c
+index ce6e472dd..e81f60874 100644
+--- a/net/netfilter/nf_flow_table_ip.c
++++ b/net/netfilter/nf_flow_table_ip.c
+@@ -372,7 +372,7 @@ static void nf_flow_ip_tunnel_pop(struct nf_flowtable_ctx *ctx,
+ 	    ctx->tun.inner_proto != IPPROTO_IPV6)
+ 		return;
+ 
+-	skb_pull(skb, ctx->tun.hdr_size);
++	skb_pull_rcsum(skb, ctx->tun.hdr_size);
+ 	skb_reset_network_header(skb);
+ 
+ 	if (ctx->tun.inner_proto == IPPROTO_IPIP)

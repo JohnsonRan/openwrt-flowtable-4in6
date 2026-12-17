@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: JohnsonRan <Johnson_Ran@hotmail.com>
+Date: Thu, 17 Dec 2026 13:44:15 +0900
+Subject: [PATCH] netfilter: flowtable: keep tunnel flows on neighbour xmit
+
+When the flowtable has the offload flag, nft_dev_path_info() switches a
+flow to FLOW_OFFLOAD_XMIT_DIRECT whenever its output device is a valid
+Ethernet device, and direct xmit uses the destination address that
+nft_dev_fill_forward_path() found for the route. For a route through an
+IPIP or IP6IP6 tunnel that address is zero: the route device is the
+tunnel, which has no Ethernet neighbour, and the outer next hop is only
+known from the tunnel route. On a router with hardware offload enabled,
+forwarded packets of tunnel flows left with destination MAC
+00:00:00:00:00:00 and TCP connections stalled after the handshake.
+
+Tunnel flows are not offloaded to hardware, so leave them on neighbour
+xmit, which resolves the outer next hop from the tunnel route.
+---
+ net/netfilter/nf_flow_table_path.c | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/net/netfilter/nf_flow_table_path.c b/net/netfilter/nf_flow_table_path.c
+index 663bea283..12d02bcb6 100644
+--- a/net/netfilter/nf_flow_table_path.c
++++ b/net/netfilter/nf_flow_table_path.c
+@@ -212,7 +212,11 @@ static int nft_dev_path_info(struct net_device_path_stack *stack,
+ 		}
+ 	}
+ 
+-	if (nf_flowtable_hw_offload(&ft->data) &&
++	/* ha is zero when the route goes through a tunnel device: the
++	 * outer next hop is only resolved at xmit time. Tunnel flows are
++	 * never offloaded to hardware, so keep them on neighbour xmit.
++	 */
++	if (nf_flowtable_hw_offload(&ft->data) && !info->num_tuns &&
+ 	    nft_is_valid_ether_device(info->dev))
+ 		info->xmit_type = FLOW_OFFLOAD_XMIT_DIRECT;
+ 
