@@ -111,20 +111,32 @@ Without 710-11 (`-x 710-11`) the neighbour case fails.
 
 ## Verification
 
-- Every patch, applied in order, builds `vmlinux` and modules for an x86_64 VM
-  config with `CONFIG_WERROR=y`. The `airoha_ppe` and `mtk_ppe_offload` changes
-  in 710-01 were compiled with `COMPILE_TEST`.
-- In OpenWrt, `make target/linux/prepare` with this set applies every patch
-  without fuzz or offset, and gives a kernel source tree identical (sha256 of
-  every source, Kconfig and Makefile) to the one the tested image was built
-  from.
-- On a Cudy TR3000 (MT7981, OpenWrt SNAPSHOT r0-b46cd5b9d) on an NTT IPoE MAP-E
-  line, with software and hardware offload enabled in fw4: IPv4 flows over
-  MAP-E show `[OFFLOAD]`, none are in hardware, and the MAP-E device counters
-  stay flat. A download to a 5 GHz Wi-Fi client moved 125 MiB in 12 s
-  at 14% CPU (3% softirq), against 66 MiB at 24% CPU (10% softirq) on the
-  normal path. The public sources used were rate-limited, so this shows the
-  CPU cost, not the ceiling.
+- 710-01 to 710-10, applied in order, each build `vmlinux` and modules for an
+  x86_64 VM config with `CONFIG_WERROR=y`. The `airoha_ppe` and
+  `mtk_ppe_offload` changes in 710-01 were compiled with `COMPILE_TEST`.
+  710-11 was compiled on top of them with `W=1` and `CONFIG_WERROR=y`.
+- In OpenWrt, `make target/linux/prepare` with 710-01 to 710-10 on 6.18.67
+  applied every patch without fuzz or offset, and gave a kernel source tree
+  identical (sha256 of every source, Kconfig and Makefile) to the one the
+  first tested image was built from. On 6.18.68 the whole set applies without
+  fuzz or offset in `tests/build-vm-kernel.sh`, which applies OpenWrt's
+  series the same way.
+- On a Cudy TR3000 (MT7981, OpenWrt SNAPSHOT r0-3bff3809f, Linux 6.18.68,
+  all eleven patches) on an NTT IPoE MAP-E line, with software and hardware
+  offload enabled in fw4 and fraglist GRO on the uplink: IPv4 flows over
+  MAP-E show `[OFFLOAD]`, none are in hardware, the MAP-E device counters stay
+  flat, and the LAN ports drop nothing. Four parallel IPv4 downloads from
+  Cloudflare's speed test to a 5 GHz Wi-Fi client, 18 s per run, back to back:
+
+  | Path | Throughput | Router CPU (softirq) |
+  |---|---|---|
+  | normal path (MAP-E kept out of the fw4 `flow add` rule) | 295 Mbit/s | 90% (55%) |
+  | flowtable fast path | 352 Mbit/s | 47% (11%) |
+
+  On the normal path the CPU is the limit. On the fast path most of the
+  remaining load is the Wi-Fi driver, and the Wi-Fi link or the server sets
+  the rate, so this is not the ceiling. IPv6 to the same client, forwarded by
+  the PPE and WED, reached 328 Mbit/s at 8% CPU.
 
 ## Limits
 
