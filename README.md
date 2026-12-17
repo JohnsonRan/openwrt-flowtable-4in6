@@ -91,6 +91,9 @@ and then also on the tunnel device as fw4 sets it up:
   enables by default) completes with nothing dropped on the LAN side. A
   kprobe on `skb_gro_receive_list()` makes sure GRO really built fraglist
   aggregates, so the case cannot pass without exercising 710-10;
+- when the uplink next hop's neighbour entry is deleted during an offloaded
+  UDP stream, no frame leaves for an all-zero MAC, the entry is resolved
+  again and the stream recovers (710-11);
 - a datagram over the tunnel MTU still arrives, and dmesg stays clean (the
   kernel has lockdep and RCU checking on).
 
@@ -104,6 +107,7 @@ To see the tests catch a bug, build without the fix into another cache, e.g.
 `VM_ROOT=/root/.cache/ft4in6-no-710-10 tests/build-vm-kernel.sh -x 710-10 …`,
 then run `tests/run-vm-test.sh /root/.cache/ft4in6-no-710-10/current`. It
 fails on the first TCP case already, since fraglist GRO is on by default.
+Without 710-11 (`-x 710-11`) the neighbour case fails.
 
 ## Verification
 

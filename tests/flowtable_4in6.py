@@ -388,6 +388,109 @@ def tcp_download_fraglist():
         write(f"{TRACING}/kprobe_events", f"-:{GRO_LIST_PROBE}\n", append=True)
 
 
+STREAM_SERVER = r"""
+import socket
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.bind(('%s', 19092))
+s.settimeout(3.0)
+n = 0
+try:
+    while True:
+        d, a = s.recvfrom(2048)
+        s.sendto(d, a)
+        n += 1
+except socket.timeout:
+    pass
+print(f'echoed={n}')
+""" % SERVER
+
+# 50 datagrams/s for 6 s; reports how many of the last third came back.
+STREAM_CLIENT = r"""
+import socket, threading, time
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.connect(('%s', 19092))
+s.settimeout(0.5)
+got, done = set(), threading.Event()
+def reader():
+    while True:
+        try:
+            got.add(int(s.recv(2048)[:6]))
+        except socket.timeout:
+            if done.is_set():
+                break
+t = threading.Thread(target=reader)
+t.start()
+i, t0 = 0, time.monotonic()
+while time.monotonic() - t0 < 6.0:
+    s.send(b'%%06d' %% i + b'N' * 200)
+    i += 1
+    time.sleep(0.02)
+done.set()
+t.join()
+tail = range(2 * i // 3, i)
+print(f'sent={i} got={len(got)} tail={sum(n in got for n in tail)}/{len(tail)}')
+""" % SERVER
+
+# Destination MACs of the tunnel frames the router sends on wan0. Only
+# ETH_P_ALL sockets see outgoing frames.
+EGRESS_SNIFFER = r"""
+import socket, sys, time
+s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.ntohs(3))
+s.bind(('wan0', 0))
+s.settimeout(0.2)
+end, dst = time.monotonic() + float(sys.argv[1]), {}
+while time.monotonic() < end:
+    try:
+        pkt, addr = s.recvfrom(2048)
+    except socket.timeout:
+        continue
+    if (addr[2] == socket.PACKET_OUTGOING and len(pkt) >= 54
+            and pkt[12:14] == b'\x86\xdd' and pkt[20] == 4):
+        mac = ':'.join(f'{b:02x}' for b in pkt[:6])
+        dst[mac] = dst.get(mac, 0) + 1
+print('dst=' + ','.join(f'{m}/{n}' for m, n in sorted(dst.items())))
+"""
+
+
+def udp_neigh_deleted():
+    """A flow keeps a valid next hop after its neighbour entry goes (710-11).
+
+    Tunnel flows use neighbour xmit, which looks the outer next hop up per
+    packet. When the entry is gone (neighbour GC, or "ip neigh del" as here),
+    the lookup creates an empty one. Without 710-11 the fast path then sends
+    to 00:00:00:00:00:00 and never starts resolution, so the flow stays dead.
+    """
+    gw = "2001:db8:1::1"
+    before = counters()
+    srv = spawn_py(BR, STREAM_SERVER)
+    time.sleep(0.2)
+    cli = spawn_py(LAN, STREAM_CLIENT)
+    time.sleep(1.5)
+    ct = ns(RTR, "cat /proc/net/nf_conntrack").stdout
+    offloaded = any("dport=19092" in l and "[OFFLOAD]" in l for l in ct.splitlines())
+    sniffer = subprocess.Popen(["ip", "netns", "exec", RTR, "python3", "-c", EGRESS_SNIFFER, "4"],
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    time.sleep(0.3)
+    ns(RTR, f"ip -6 neigh del {gw} dev wan0")
+    snf_out, snf_err = sniffer.communicate(timeout=15)
+    cli_out, cli_err = cli.communicate(timeout=20)
+    srv_out, srv_err = srv.communicate(timeout=20)
+    neigh = ns(RTR, f"ip -6 neigh show {gw} dev wan0").stdout.strip()
+    d = delta(before)
+    print(f"[neigh] udp stream: {cli_out.strip()} | {srv_out.strip()} | {snf_out.strip()} "
+          f"| neigh: {neigh or 'none'} | {d}")
+    assert offloaded, "the stream was not offloaded before the neighbour was deleted"
+    assert cli.returncode == 0 and srv.returncode == 0, f"stream failed: {cli_err}{srv_err}"
+    assert sniffer.returncode == 0 and snf_out.startswith("dst="), f"sniffer failed: {snf_err}"
+    frames = {m: int(n) for m, n in (e.rsplit("/", 1) for e in snf_out.strip()[4:].split(",") if e)}
+    assert sum(frames.values()) > 100, f"the sniffer saw too few tunnel frames: {snf_out}"
+    assert "00:00:00:00:00:00" not in frames, f"fast path sent to an all-zero MAC: {snf_out}"
+    tail_got, tail_sent = map(int, cli_out.split("tail=")[1].split("/"))
+    assert tail_got >= tail_sent * 9 // 10, f"the stream did not recover: {cli_out}"
+    assert "lladdr" in neigh, f"the next hop was not resolved again: {neigh!r}"
+    assert_offloaded(d, "neigh", min_wan=400, max_map=20)
+
+
 def check_dmesg():
     bad = [l for l in sh("dmesg").stdout.splitlines()
            if any(k in l for k in ("WARNING:", "BUG:", "Oops", "Call Trace:", "KASAN",
@@ -409,6 +512,7 @@ def main():
         udp_echo(label)
 
     tcp_download_fraglist()
+    udp_neigh_deleted()
     udp_oversize()
     check_dmesg()
     print("ALL FLOWTABLE 4IN6 TESTS PASSED")
