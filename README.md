@@ -22,9 +22,9 @@ before `710-bridge-add-knob-for-filtering-rx-tx-BPDU-pack.patch`.
 | 710-02 use `skb_pull_rcsum()` to pull IPIP tunnel header | Pablo Neira Ayuso, [nf patch](https://patch.msgid.link/20261020222909.1937894-1-pablo@netfilter.org) | posted, not in net-next when this was taken |
 | 710-03 … 710-07 IPv4 over IPv6 flowtable offload | Lorenzo Bianconi, nf-next v4 [1/8](https://patch.msgid.link/20261207-flowtable-sw-accel-ip6ip-sit-v4-1-7c5cfc0eb94d@oss.qualcomm.com) to 5/8 (6/8 is a selftest, 7/8 is SIT, 8/8 a SIT selftest) | posted |
 | 710-08 do not offload MAP-E tunnels with FMRs | local; FMRs only exist with OpenWrt patch 666 | OpenWrt-only |
-| 710-09 keep tunnel flows on neighbour xmit | local fix | net-next has the same bug; not reported. Pablo's nf-next series "cache destination hw address for XMIT_NEIGH type" (v15, patchwork series 540868) resolves the outer next hop MAC for tunnels, which would remove the symptom |
+| 710-09 keep tunnel flows on neighbour xmit | local fix | net-next has the same bug; [reported](https://patch.msgid.link/179751081706.6107.14132563313416466562@gmail.com) in the thread of Pablo's nf-next series "cache destination hw address for XMIT_NEIGH type" (v15, patchwork series 540868), which resolves the outer next hop MAC for tunnels. Pablo [suggests removing](https://patch.msgid.link/ayPZzYq-K0964Bwf@chamomile) the forced direct xmit under hardware offload instead, on top of that series; no patch yet |
 | 710-10 clear tunnel offload state when popping the header | local fix | net-next has the same code; the drop needs fraglist GRO, off by default in mainline; not reported |
-| 710-11 do not transmit to an unresolved neighbour | Miguel Angel Nubla, [nf patch](https://patch.msgid.link/20261211-flowtable-neigh-zero-mac-v1-1-46bf5738021e@gmail.com), context adapted to 710-03 … 710-07 | posted, no review yet when this was taken |
+| 710-11 do not transmit to an unresolved neighbour | Miguel Angel Nubla, [nf patch](https://patch.msgid.link/20261211-flowtable-neigh-zero-mac-v1-1-46bf5738021e@gmail.com), context adapted to 710-03 … 710-07 | posted, no review yet when this was taken. Pablo's v15 3/4 fixes the same bug by caching the destination MAC instead; on this set its 30 s GC neighbour check tears every IPv4-in-IPv6 flow down, [reported](https://patch.msgid.link/CAJobxikNqyuP36uH3BbmY_984JTURwxO6S3255q3j_QQ2he-8w@mail.gmail.com) |
 
 710-09: with hardware offload enabled in fw4, tunnel flows were switched to
 direct xmit with an all-zero destination MAC, and TCP over MAP-E stalled after
@@ -87,6 +87,10 @@ and then also on the tunnel device as fw4 sets it up:
 - TCP and UDP both ways are offloaded and bypass the tunnel device, the
   source port stays in the SNAT range, fast path frames carry the uplink MAC
   as source, and nothing is dropped on the LAN side;
+- a 70 s UDP stream is added to the flowtable once (a kprobe on
+  `flow_offload_add()` counts it), so no flowtable GC check tears a healthy
+  tunnel flow down. The stream alone would not show that: the next packet
+  offloads the flow again;
 - a download with fraglist GRO on the uplink (`rx-gro-list`, as OpenWrt
   enables by default) completes with nothing dropped on the LAN side. A
   kprobe on `skb_gro_receive_list()` makes sure GRO really built fraglist
@@ -96,6 +100,9 @@ and then also on the tunnel device as fw4 sets it up:
   again and the stream recovers (710-11);
 - a datagram over the tunnel MTU still arrives, and dmesg stays clean (the
   kernel has lockdep and RCU checking on).
+
+From the 70 s stream on, a failing case does not stop the run; the run
+reports every failed case at the end.
 
 The uplink is a pair of virtio NICs wired to each other
 (`vng --network loop`), not a veth pair. veth hands the sender's skb to the

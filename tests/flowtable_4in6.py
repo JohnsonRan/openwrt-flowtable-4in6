@@ -404,9 +404,11 @@ except socket.timeout:
 print(f'echoed={n}')
 """ % SERVER
 
-# 50 datagrams/s for 6 s; reports how many of the last third came back.
+# 50 datagrams/s for 6 s (or argv[1] seconds); reports how many of the last
+# third came back.
 STREAM_CLIENT = r"""
-import socket, threading, time
+import socket, sys, threading, time
+secs = float(sys.argv[1]) if len(sys.argv) > 1 else 6.0
 s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 s.connect(('%s', 19092))
 s.settimeout(0.5)
@@ -421,7 +423,7 @@ def reader():
 t = threading.Thread(target=reader)
 t.start()
 i, t0 = 0, time.monotonic()
-while time.monotonic() - t0 < 6.0:
+while time.monotonic() - t0 < secs:
     s.send(b'%%06d' %% i + b'N' * 200)
     i += 1
     time.sleep(0.02)
@@ -491,6 +493,46 @@ def udp_neigh_deleted():
     assert_offloaded(d, "neigh", min_wan=400, max_map=20)
 
 
+FLOW_ADD_PROBE = "ft4in6_flow_add"
+
+
+def udp_long_stream(secs=70):
+    """A busy tunnel flow stays offloaded across the flowtable GC checks.
+
+    The GC re-checks every offloaded flow once a second, and some checks
+    (the 30 s neighbour check in the nf-next "cache destination hw address
+    for XMIT_NEIGH type" series) only after a flow is 30 s old. A check that
+    fails for a healthy flow tears it down, and the next packet through the
+    forward chain offloads it again, so the stream itself still gets
+    through. Count the offloads instead: a stream that stays offloaded is
+    added to the flowtable exactly once.
+    """
+    if not os.path.exists(f"{TRACING}/kprobe_events"):
+        sh(f"mount -t tracefs nodev {TRACING}")
+    write(f"{TRACING}/kprobe_events", f"p:{FLOW_ADD_PROBE} flow_offload_add\n", append=True)
+    write(f"{TRACING}/tracing_on", "0")
+    write(f"{TRACING}/events/kprobes/{FLOW_ADD_PROBE}/enable", "1")
+    try:
+        before = counters()
+        adds0 = kprobe_hits(FLOW_ADD_PROBE)
+        srv = spawn_py(BR, STREAM_SERVER)
+        time.sleep(0.2)
+        cli = subprocess.Popen(["ip", "netns", "exec", LAN, "python3", "-c", STREAM_CLIENT, str(secs)],
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        cli_out, cli_err = cli.communicate(timeout=secs + 30)
+        srv_out, srv_err = srv.communicate(timeout=30)
+        adds = kprobe_hits(FLOW_ADD_PROBE) - adds0
+        d = delta(before)
+        print(f"[long] {secs}s udp stream: {cli_out.strip()} | {srv_out.strip()} "
+              f"| flow adds={adds} | {d}")
+        assert cli.returncode == 0 and srv.returncode == 0, f"stream failed: {cli_err}{srv_err}"
+        assert adds == 1, f"the flow was offloaded {adds} times in {secs}s, so it was torn down in between"
+        assert_offloaded(d, "long", min_wan=secs * 80, max_map=20)
+    finally:
+        write(f"{TRACING}/events/kprobes/{FLOW_ADD_PROBE}/enable", "0")
+        write(f"{TRACING}/kprobe_events", f"-:{FLOW_ADD_PROBE}\n", append=True)
+
+
 def check_dmesg():
     bad = [l for l in sh("dmesg").stdout.splitlines()
            if any(k in l for k in ("WARNING:", "BUG:", "Oops", "Call Trace:", "KASAN",
@@ -511,10 +553,17 @@ def main():
         tcp_echo(label)
         udp_echo(label)
 
-    tcp_download_fraglist()
-    udp_neigh_deleted()
-    udp_oversize()
-    check_dmesg()
+    # Run the remaining cases even if one fails, so one run shows them all.
+    failed = []
+    for case in (udp_long_stream, tcp_download_fraglist, udp_neigh_deleted,
+                 udp_oversize, check_dmesg):
+        try:
+            case()
+        except Exception:
+            traceback.print_exc(file=sys.stdout)
+            failed.append(case.__name__)
+    if failed:
+        raise RuntimeError("failed cases: " + ", ".join(failed))
     print("ALL FLOWTABLE 4IN6 TESTS PASSED")
 
 
