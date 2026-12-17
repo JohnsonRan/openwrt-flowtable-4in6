@@ -60,6 +60,45 @@ re-prepares the kernel on the next build because the patch directory changed.
   counters of the tunnel device (`ip -s link show map-<name>`) stop growing
   while they run.
 
+## Tests
+
+`tests/` runs MAP-E traffic through a flowtable inside a throwaway KVM VM
+(virtme-ng), on an x86_64 kernel built the way OpenWrt builds its generic
+kernel: OpenWrt's generic files and backport, pending and hack patches, with
+this repository's patches in place of any installed copies.
+
+```sh
+# as root (KVM); needs virtme-ng, python3, iproute2, nftables and ethtool
+tests/build-vm-kernel.sh /path/to/openwrt   # cached in /root/.cache/openwrt-flowtable-4in6
+tests/run-vm-test.sh
+```
+
+The build warns when one of this repository's patches needs an offset or fuzz.
+In three namespaces (client, router, border relay with a server behind it),
+`tests/flowtable_4in6.py` checks, with the flowtable on the physical devices
+and then also on the tunnel device as fw4 sets it up:
+
+- TCP and UDP both ways are offloaded and bypass the tunnel device, the
+  source port stays in the SNAT range, fast path frames carry the uplink MAC
+  as source, and nothing is dropped on the LAN side;
+- a download with fraglist GRO on the uplink (`rx-gro-list`, as OpenWrt
+  enables by default) completes with nothing dropped on the LAN side. A
+  kprobe on `skb_gro_receive_list()` makes sure GRO really built fraglist
+  aggregates, so the case cannot pass without exercising 710-10;
+- a datagram over the tunnel MTU still arrives, and dmesg stays clean (the
+  kernel has lockdep and RCU checking on).
+
+The uplink is a pair of virtio NICs wired to each other
+(`vng --network loop`), not a veth pair. veth hands the sender's skb to the
+peer, and the inner header offsets left over from the relay's own
+encapsulation hide the 710-10 bug; a NIC builds a fresh skb on receive, as
+real hardware does.
+
+To see the tests catch a bug, build without the fix into another cache, e.g.
+`VM_ROOT=/root/.cache/ft4in6-no-710-10 tests/build-vm-kernel.sh -x 710-10 …`,
+then run `tests/run-vm-test.sh /root/.cache/ft4in6-no-710-10/current`. It
+fails on the first TCP case already, since fraglist GRO is on by default.
+
 ## Verification
 
 - Every patch, applied in order, builds `vmlinux` and modules for an x86_64 VM
