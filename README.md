@@ -22,8 +22,8 @@ before `710-bridge-add-knob-for-filtering-rx-tx-BPDU-pack.patch`.
 | 710-02 use `skb_pull_rcsum()` to pull IPIP tunnel header | Pablo Neira Ayuso, [nf patch](https://patch.msgid.link/20261020222909.1937894-1-pablo@netfilter.org) | posted, not in net-next when this was taken |
 | 710-03 … 710-07 IPv4 over IPv6 flowtable offload | Lorenzo Bianconi, nf-next v4 [1/8](https://patch.msgid.link/20261207-flowtable-sw-accel-ip6ip-sit-v4-1-7c5cfc0eb94d@oss.qualcomm.com) to 5/8 (6/8 is a selftest, 7/8 is SIT, 8/8 a SIT selftest) | posted |
 | 710-08 do not offload MAP-E tunnels with FMRs | local; FMRs only exist with OpenWrt patch 666 | OpenWrt-only |
-| 710-09 keep tunnel flows on neighbour xmit | local fix | net-next has the same bug; not reported yet |
-| 710-10 clear tunnel offload state when popping the header | local fix | net-next has the same bug; not reported yet |
+| 710-09 keep tunnel flows on neighbour xmit | local fix | net-next has the same bug; not reported. Pablo's nf-next series "cache destination hw address for XMIT_NEIGH type" (v15, patchwork series 540868) resolves the outer next hop MAC for tunnels, which would remove the symptom |
+| 710-10 clear tunnel offload state when popping the header | local fix | net-next has the same code; the drop needs fraglist GRO, off by default in mainline; not reported |
 
 710-09: with hardware offload enabled in fw4, tunnel flows were switched to
 direct xmit with an all-zero destination MAC, and TCP over MAP-E stalled after
